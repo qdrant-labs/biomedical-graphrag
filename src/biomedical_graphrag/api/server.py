@@ -8,6 +8,7 @@ Provides endpoints for:
 """
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -69,12 +70,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS middleware
+# CORS middleware — origin-locked via env (default = local frontend).
+# Set CORS_ORIGINS to the deployed frontend domain in production (comma-separated for multiple).
+_allowed_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
+    allow_methods=["POST", "GET", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -136,23 +139,15 @@ async def get_neo4j_stats() -> Neo4jStatsResponse:
         neo4j = _neo4j_query_class()
 
         try:
-            # Get node counts by label
+            # Node counts by label. Plain MATCH (no db.labels()/APOC procedures) so it works
+            # with a read-only Neo4j role, which is forbidden from executing procedures.
             node_labels_result = neo4j.query("""
-                CALL db.labels() YIELD label
-                CALL apoc.cypher.run('MATCH (n:`' + label + '`) RETURN count(n) as count', {}) YIELD value
-                RETURN label, value.count as count
+                MATCH (n)
+                WITH labels(n) as nodeLabels
+                UNWIND nodeLabels as label
+                RETURN label, count(*) as count
                 ORDER BY count DESC
             """)
-
-            # Fallback if APOC not available
-            if not node_labels_result:
-                node_labels_result = neo4j.query("""
-                    MATCH (n)
-                    WITH labels(n) as nodeLabels
-                    UNWIND nodeLabels as label
-                    RETURN label, count(*) as count
-                    ORDER BY count DESC
-                """)
 
             # Get relationship counts by type
             rel_types_result = neo4j.query("""
@@ -181,7 +176,7 @@ async def get_neo4j_stats() -> Neo4jStatsResponse:
             neo4j.close()
 
     except Exception as e:
-        logger.error(f"Error fetching Neo4j stats: {e}", exc_info=True)
+        logger.opt(exception=True).error("Error fetching Neo4j stats: {}", e)
         raise HTTPException(status_code=500, detail="Failed to fetch Neo4j stats")
 
 
@@ -228,7 +223,7 @@ async def search(request: SearchRequest) -> SearchResponse:
         )
 
     except Exception as e:
-        logger.error(f"Search error: {e}", exc_info=True)
+        logger.opt(exception=True).error("Search error: {}", e)
         raise HTTPException(status_code=500, detail="Search failed")
 
 

@@ -242,7 +242,7 @@ def run_graph_enrichment(question: str, qdrant_results: list[dict]) -> Neo4jEnri
                             results[name] = result
                             count = len(result) if isinstance(result, list) else None
                         except Exception as e:
-                            logger.error(f"Neo4j tool {name} failed: {e}", exc_info=True)
+                            logger.opt(exception=True).error("Neo4j tool {} failed: {}", name, e)
                             results[name] = f"Tool '{name}' encountered an error and returned no results."
                             result = None
                             count = 0
