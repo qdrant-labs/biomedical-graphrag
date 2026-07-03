@@ -1,0 +1,28 @@
+# Vercel container build (Fluid compute). Same as Dockerfile but WITHOUT the data/ folder:
+# the deployed backend only queries Qdrant + Neo4j, it never reads the JSON datasets at
+# runtime (config.py just warns if they're absent). This keeps the image small.
+# The server listens on $PORT (server.py reads it), which Vercel injects.
+FROM python:3.13-slim
+
+WORKDIR /app
+
+# Build deps for biopython (a transitive dependency; only used by data-collection scripts,
+# but present in the locked environment).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install uv
+
+# Dependency layer (cached)
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+# Source only — no data/
+COPY src/ ./src/
+RUN uv sync --frozen --no-dev
+
+EXPOSE 8765
+
+CMD ["uv", "run", "python", "-m", "biomedical_graphrag.api.server"]

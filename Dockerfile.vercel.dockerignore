@@ -1,0 +1,21 @@
+# Build-context ignore that applies ONLY to Dockerfile.vercel (BuildKit convention).
+# Keeps the Vercel build lean; the serving backend needs none of these.
+data/
+.git
+.github/
+.venv
+tests/
+static/
+__pycache__
+**/__pycache__
+*.pyc
+.env
+.env.*
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+frontend/
+*.backup
+*_original.json
+*_subset_*.json
+.DS_Store
