@@ -8,11 +8,13 @@ Provides endpoints for:
 """
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from openai import AuthenticationError
 from pydantic import BaseModel, Field
 
 from biomedical_graphrag.utils.logger_util import setup_logging
@@ -69,12 +71,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS middleware
+# CORS middleware — origin-locked via env (default = local frontend).
+# Set CORS_ORIGINS to the deployed frontend domain in production (comma-separated for multiple).
+_allowed_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
+    allow_methods=["POST", "GET", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -86,6 +90,7 @@ class SearchRequest(BaseModel):
     query: str = Field(..., description="The search query")
     limit: int = Field(default=5, ge=1, le=5, description="Maximum number of results (vector search)")
     mode: str = Field(default="graphrag", description="Search mode: graphrag (Qdrant + Neo4j context engineering)")
+    openai_api_key: str = Field(..., min_length=20, description="Caller-supplied OpenAI API key (used transiently, never stored)")
 
 
 class TraceStep(BaseModel):
@@ -136,23 +141,15 @@ async def get_neo4j_stats() -> Neo4jStatsResponse:
         neo4j = _neo4j_query_class()
 
         try:
-            # Get node counts by label
+            # Node counts by label. Plain MATCH (no db.labels()/APOC procedures) so it works
+            # with a read-only Neo4j role, which is forbidden from executing procedures.
             node_labels_result = neo4j.query("""
-                CALL db.labels() YIELD label
-                CALL apoc.cypher.run('MATCH (n:`' + label + '`) RETURN count(n) as count', {}) YIELD value
-                RETURN label, value.count as count
+                MATCH (n)
+                WITH labels(n) as nodeLabels
+                UNWIND nodeLabels as label
+                RETURN label, count(*) as count
                 ORDER BY count DESC
             """)
-
-            # Fallback if APOC not available
-            if not node_labels_result:
-                node_labels_result = neo4j.query("""
-                    MATCH (n)
-                    WITH labels(n) as nodeLabels
-                    UNWIND nodeLabels as label
-                    RETURN label, count(*) as count
-                    ORDER BY count DESC
-                """)
 
             # Get relationship counts by type
             rel_types_result = neo4j.query("""
@@ -181,7 +178,7 @@ async def get_neo4j_stats() -> Neo4jStatsResponse:
             neo4j.close()
 
     except Exception as e:
-        logger.error(f"Error fetching Neo4j stats: {e}", exc_info=True)
+        logger.opt(exception=True).error("Error fetching Neo4j stats: {}", e)
         raise HTTPException(status_code=500, detail="Failed to fetch Neo4j stats")
 
 
@@ -196,7 +193,9 @@ async def search(request: SearchRequest) -> SearchResponse:
         _load_services()
 
         # Run the async hybrid search (returns GraphRAGResult with trace)
-        graphrag_result = await _run_tools_sequence(request.query, limit=request.limit)
+        graphrag_result = await _run_tools_sequence(
+            request.query, limit=request.limit, openai_api_key=request.openai_api_key
+        )
 
         # Build trace from tool executions (including arguments)
         trace = [TraceStep(name=t.name, arguments=t.arguments, result_count=t.result_count, results=t.results) for t in graphrag_result.trace]
@@ -227,8 +226,11 @@ async def search(request: SearchRequest) -> SearchResponse:
             metadata={"query": request.query},
         )
 
+    except AuthenticationError:
+        # The caller-supplied OpenAI key was rejected — let the frontend reopen the key gate.
+        raise HTTPException(status_code=401, detail="openai_key_rejected")
     except Exception as e:
-        logger.error(f"Search error: {e}", exc_info=True)
+        logger.opt(exception=True).error("Search error: {}", e)
         raise HTTPException(status_code=500, detail="Search failed")
 
 

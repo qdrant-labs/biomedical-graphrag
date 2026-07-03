@@ -25,29 +25,38 @@ class TestHealthEndpoint:
         assert response.json() == {"status": "healthy"}
 
 
+_FAKE_KEY = "sk-test-key-1234567890"  # >= 20 chars to satisfy min_length
+
+
 class TestSearchRequestModel:
     def test_default_values(self) -> None:
-        req = SearchRequest(query="test")
+        req = SearchRequest(query="test", openai_api_key=_FAKE_KEY)
         assert req.query == "test"
         assert req.limit == 5
         assert req.mode == "graphrag"
 
     def test_custom_values(self) -> None:
-        req = SearchRequest(query="BRCA1", limit=3, mode="dense")
+        req = SearchRequest(query="BRCA1", limit=3, mode="dense", openai_api_key=_FAKE_KEY)
         assert req.limit == 3
         assert req.mode == "dense"
+
+    def test_openai_api_key_required(self) -> None:
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            SearchRequest(query="test")
 
     def test_limit_validation_max(self) -> None:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            SearchRequest(query="test", limit=10)
+            SearchRequest(query="test", limit=10, openai_api_key=_FAKE_KEY)
 
     def test_limit_validation_min(self) -> None:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            SearchRequest(query="test", limit=0)
+            SearchRequest(query="test", limit=0, openai_api_key=_FAKE_KEY)
 
 
 class TestResponseModels:
