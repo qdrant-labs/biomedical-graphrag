@@ -335,7 +335,8 @@ async def run_tools_sequence_and_summarize(
     summary = await summarize_fused_results_async(
         question, qdrant_result.results, neo4j_result.results, openai_client, limit=limit
     )
-    trace.append(ToolExecution(name="summarize"))
+    # Note: summarization is a phase, not a retrieval/graph tool, so it is intentionally
+    # NOT added to the trace — it should never be counted as a "tool executed".
 
     return GraphRAGResult(
         summary=summary,
