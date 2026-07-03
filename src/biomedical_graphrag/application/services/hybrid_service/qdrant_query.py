@@ -9,11 +9,15 @@ logger = setup_logging()
 class AsyncQdrantQuery:
     """Handles querying Qdrant vector search engine for natural language questions (async)."""
 
-    def __init__(self) -> None:
+    def __init__(self, openai_api_key: str | None = None) -> None:
         """
         Initialize the async Qdrant client with connection parameters.
+
+        Args:
+            openai_api_key: Per-request OpenAI key, threaded to the vector store for
+                query-time embeddings (direct or via Qdrant Cloud Inference).
         """
-        self.qdrant_client = AsyncQdrantVectorStore()
+        self.qdrant_client = AsyncQdrantVectorStore(openai_api_key=openai_api_key)
 
     async def close(self) -> None:
         """Close the async Qdrant client."""

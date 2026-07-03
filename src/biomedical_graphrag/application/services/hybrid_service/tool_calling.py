@@ -25,9 +25,6 @@ from biomedical_graphrag.utils.logger_util import setup_logging
 logger = setup_logging()
 
 
-openai_client = OpenAI(api_key=settings.openai.api_key.get_secret_value())
-
-
 def _extract_qdrant_context(qdrant_results: list[dict]) -> dict[str, list[str]]: #Is it a reverse engineering approach of Paper class?
     """Extract structured entities from Qdrant results for Neo4j tool pre-fill."""
     pmids: list[str] = []
@@ -116,16 +113,20 @@ class QdrantSearchResult:
 # --------------------------------------------------------------------
 # Phase 1 — Qdrant tools selection + execution
 # --------------------------------------------------------------------
-async def run_qdrant_vector_search(question: str, limit: int = 5) -> QdrantSearchResult:
+async def run_qdrant_vector_search(
+    question: str, limit: int, openai_client: OpenAI, openai_api_key: str
+) -> QdrantSearchResult:
     """Run Qdrant vector search.
     Args:
         question: The user question.
         limit: Maximum number of results to return.
+        openai_client: Per-request OpenAI client (for LLM tool selection).
+        openai_api_key: Per-request OpenAI key (for query-time embeddings).
     Returns:
         QdrantSearchResult with results and tool execution info.
     """
     prompt = QDRANT_PROMPT.format(question=question)
-    qdrant = AsyncQdrantQuery()
+    qdrant = AsyncQdrantQuery(openai_api_key=openai_api_key)
     tool_name = "unknown"
     tool_args: dict[str, Any] = {}
 
@@ -174,7 +175,7 @@ class Neo4jEnrichmentResult:
 # --------------------------------------------------------------------
 # Phase 2 — Neo4j enrichment tools selection + execution
 # --------------------------------------------------------------------
-def run_graph_enrichment(question: str, qdrant_results: list[dict]) -> Neo4jEnrichmentResult:
+def run_graph_enrichment(question: str, qdrant_results: list[dict], openai_client: OpenAI) -> Neo4jEnrichmentResult:
     """Run graph enrichment.
 
     Args:
@@ -254,16 +255,16 @@ def run_graph_enrichment(question: str, qdrant_results: list[dict]) -> Neo4jEnri
         neo4j.close()
 
 
-async def run_graph_enrichment_async(question: str, qdrant_results: list[dict]) -> Neo4jEnrichmentResult:
+async def run_graph_enrichment_async(question: str, qdrant_results: list[dict], openai_client: OpenAI) -> Neo4jEnrichmentResult:
     """Async wrapper for run_graph_enrichment to avoid blocking the event loop."""
-    return await asyncio.to_thread(run_graph_enrichment, question, qdrant_results)
+    return await asyncio.to_thread(run_graph_enrichment, question, qdrant_results, openai_client)
 
 
 # --------------------------------------------------------------------
 # Phase 3 — Fusion summarization
 # --------------------------------------------------------------------
 def summarize_fused_results(
-    question: str, qdrant_results: list[dict], neo4j_results: dict[str, Any], limit: int = 5
+    question: str, qdrant_results: list[dict], neo4j_results: dict[str, Any], openai_client: OpenAI, limit: int = 5
 ) -> str:
     """Fuse semantic and graph evidence into one final biomedical summary.
 
@@ -287,11 +288,11 @@ def summarize_fused_results(
 
 
 async def summarize_fused_results_async(
-    question: str, qdrant_results: list[dict], neo4j_results: dict[str, Any], limit: int = 5
+    question: str, qdrant_results: list[dict], neo4j_results: dict[str, Any], openai_client: OpenAI, limit: int = 5
 ) -> str:
     """Async wrapper for summarize_fused_results to avoid blocking the event loop."""
     return await asyncio.to_thread(
-        summarize_fused_results, question, qdrant_results, neo4j_results, limit
+        summarize_fused_results, question, qdrant_results, neo4j_results, openai_client, limit
     )
 
 @dataclass
@@ -306,28 +307,33 @@ class GraphRAGResult:
 # --------------------------------------------------------------------
 # Unified helper
 # --------------------------------------------------------------------
-async def run_tools_sequence_and_summarize(question: str, limit: int = 5) -> GraphRAGResult:
+async def run_tools_sequence_and_summarize(
+    question: str, limit: int = 5, *, openai_api_key: str
+) -> GraphRAGResult:
     """Run graph enrichment and summarize the results.
 
     Args:
         question: The user question.
+        limit: Number of papers to retrieve.
+        openai_api_key: Per-request OpenAI key supplied by the demo user.
 
     Returns:
         GraphRAGResult containing summary, results, and trace.
     """
+    openai_client = OpenAI(api_key=openai_api_key)
     trace: list[ToolExecution] = []
 
     # Phase 1: Qdrant vector search
-    qdrant_result = await run_qdrant_vector_search(question, limit=limit)
+    qdrant_result = await run_qdrant_vector_search(question, limit, openai_client, openai_api_key)
     trace.append(qdrant_result.tool)
 
     # Phase 2: Neo4j enrichment
-    neo4j_result = await run_graph_enrichment_async(question, qdrant_result.results)
+    neo4j_result = await run_graph_enrichment_async(question, qdrant_result.results, openai_client)
     trace.extend(neo4j_result.tools)
 
     # Phase 3: Summarization
     summary = await summarize_fused_results_async(
-        question, qdrant_result.results, neo4j_result.results, limit=limit
+        question, qdrant_result.results, neo4j_result.results, openai_client, limit=limit
     )
     trace.append(ToolExecution(name="summarize"))
 

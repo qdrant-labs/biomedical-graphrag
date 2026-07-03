@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from openai import AuthenticationError
 from pydantic import BaseModel, Field
 
 from biomedical_graphrag.utils.logger_util import setup_logging
@@ -89,6 +90,7 @@ class SearchRequest(BaseModel):
     query: str = Field(..., description="The search query")
     limit: int = Field(default=5, ge=1, le=5, description="Maximum number of results (vector search)")
     mode: str = Field(default="graphrag", description="Search mode: graphrag (Qdrant + Neo4j context engineering)")
+    openai_api_key: str = Field(..., min_length=20, description="Caller-supplied OpenAI API key (used transiently, never stored)")
 
 
 class TraceStep(BaseModel):
@@ -191,7 +193,9 @@ async def search(request: SearchRequest) -> SearchResponse:
         _load_services()
 
         # Run the async hybrid search (returns GraphRAGResult with trace)
-        graphrag_result = await _run_tools_sequence(request.query, limit=request.limit)
+        graphrag_result = await _run_tools_sequence(
+            request.query, limit=request.limit, openai_api_key=request.openai_api_key
+        )
 
         # Build trace from tool executions (including arguments)
         trace = [TraceStep(name=t.name, arguments=t.arguments, result_count=t.result_count, results=t.results) for t in graphrag_result.trace]
@@ -222,6 +226,9 @@ async def search(request: SearchRequest) -> SearchResponse:
             metadata={"query": request.query},
         )
 
+    except AuthenticationError:
+        # The caller-supplied OpenAI key was rejected — let the frontend reopen the key gate.
+        raise HTTPException(status_code=401, detail="openai_key_rejected")
     except Exception as e:
         logger.opt(exception=True).error("Search error: {}", e)
         raise HTTPException(status_code=500, detail="Search failed")

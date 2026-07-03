@@ -19,9 +19,13 @@ class AsyncQdrantVectorStore:
     Async Qdrant client for managing collections and points.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, openai_api_key: str | None = None) -> None:
         """
         Initialize the async Qdrant client with connection parameters.
+
+        Args:
+            openai_api_key: Per-request OpenAI key (from the demo user). Falls back to
+                the configured key (used for local dev and the one-time ingest).
         """
         self.url = settings.qdrant.url
         self.api_key = settings.qdrant.api_key
@@ -31,7 +35,8 @@ class AsyncQdrantVectorStore:
         self.estimate_bm25_avg_len_on_x_docs = settings.qdrant.estimate_bm25_avg_len_on_x_docs
         self.cloud_inference = settings.qdrant.cloud_inference
 
-        self.openai_client = AsyncOpenAI(api_key=settings.openai.api_key.get_secret_value())
+        self._openai_api_key = openai_api_key or settings.openai.api_key.get_secret_value()
+        self.openai_client = AsyncOpenAI(api_key=self._openai_api_key)
 
         self.client = AsyncQdrantClient(
             url=self.url,
@@ -100,7 +105,7 @@ class AsyncQdrantVectorStore:
             )
             return embedding.data[0].embedding
         except Exception as e:
-            logger.error(f"❌ Failed to create embedding: {e}")
+            logger.opt(exception=True).error("❌ Failed to create embedding: {}", e)
             raise
 
     def _define_openai_vectors(self, text: str, mrl_dimensions: int = 1536) -> models.Document:
@@ -118,7 +123,7 @@ class AsyncQdrantVectorStore:
             text=text,
             model=f"openai/{settings.qdrant.embedding_model}",
             options={
-                "openai-api-key": settings.openai.api_key.get_secret_value(),
+                "openai-api-key": self._openai_api_key,
                 "mrl": mrl_dimensions,
             },
         )
